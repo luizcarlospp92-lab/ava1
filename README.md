@@ -278,7 +278,8 @@ docker compose build
 kind create cluster --name ava1
 kind load docker-image ava1-backend:1.0.0 ava1-frontend:1.0.0 --name ava1
 
-# 2. Aplicar os manifests
+# 2. Aplicar os manifests (o namespace primeiro)
+kubectl apply -f k8s/namespace.yaml
 kubectl apply -f k8s/
 kubectl -n ava1 get pods,svc,hpa
 
