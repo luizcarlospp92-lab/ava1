@@ -1,0 +1,29 @@
+# Sobe a aplicação completa: docker compose up --build
+services:
+  backend:
+    build: ./backend
+    image: ava1-backend:1.0.0
+    container_name: ava1-backend
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      LOG_DIR: /app/logs
+    volumes:
+      - backend-logs:/app/logs   # logs persistem mesmo se o contêiner for recriado
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    image: ava1-frontend:1.0.0
+    container_name: ava1-frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  backend-logs:
