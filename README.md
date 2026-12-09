@@ -14,6 +14,7 @@ pipeline de CI com testes automatizados, logs de erro, contêineres e infraestru
 - [Logs e tratamento de erros](#logs-e-tratamento-de-erros)
 - [Testes](#testes)
 - [Pipeline de CI](#pipeline-de-ci)
+- [Docker](#docker)
 - [Fluxo de trabalho Git](#fluxo-de-trabalho-git)
 
 ## Tecnologias e versões
@@ -26,6 +27,9 @@ pipeline de CI com testes automatizados, logs de erro, contêineres e infraestru
 | [Jest](https://jestjs.io/) | 30.5.2 (`^30.5.2`) | Testes unitários e de integração, cobertura |
 | [Supertest](https://github.com/ladjs/supertest) | 7.3.1 (`^7.3.1`) | Chamadas HTTP nos testes de integração |
 | [commitlint](https://commitlint.js.org/) + config-conventional | 19.x | Validação de Conventional Commits no CI |
+| Docker Engine / Compose | 24+ / v2 | Contêineres (versões mínimas recomendadas) |
+| Imagem base do backend | `node:22-alpine` | Multi-stage, usuário não-root |
+| Imagem base do frontend | `nginx:1.27-alpine` | Servidor de arquivos estáticos |
 | GitHub Actions | `checkout@v4`, `setup-node@v4`, `upload-artifact@v4` | Pipeline de CI |
 
 > A coluna "Versão" mostra o que está travado no `backend/package-lock.json`; o valor entre parênteses é o
@@ -39,6 +43,8 @@ pipeline de CI com testes automatizados, logs de erro, contêineres e infraestru
 │   ├── workflows/ci.yml              # Pipeline (build, testes, cobertura, commitlint)
 │   └── PULL_REQUEST_TEMPLATE.md      # Checklist de Pull Request
 ├── backend/
+│   ├── Dockerfile
+│   ├── .dockerignore
 │   ├── server.js                     # Inicia o servidor (porta, logs de falhas fatais)
 │   ├── src/
 │   │   ├── app.js                    # Cria o app Express (rotas e middlewares)
@@ -53,8 +59,11 @@ pipeline de CI com testes automatizados, logs de erro, contêineres e infraestru
 │   ├── scripts/build.js              # Gera backend/dist
 │   └── package.json
 ├── frontend/
+│   ├── Dockerfile
+│   ├── .dockerignore
 │   ├── index.html
 │   └── imagens/fundo.png
+├── docker-compose.yml
 ├── commitlint.config.js
 ├── CONTRIBUTING.md                   # Branches, commits e fluxo de PR
 └── README.md
@@ -146,10 +155,57 @@ Arquivo: `.github/workflows/ci.yml`, executado em push e Pull Request para `main
 | 1. Build | `build` | checkout, setup Node 22, `npm ci`, `npm run build` | `ava1-pacote` |
 | 2. Testes | `unit-tests` | `npm run test:unit` | — |
 | 2. Testes | `integration-tests` | `npm run test:integration` | — |
+| 3. Docker | `docker-build` | `docker build` (backend e frontend), sobe o contêiner e consulta `/api/health` | — |
 | 3. Relatório | `coverage` | `npm test` | `relatorio-cobertura` |
 | Qualidade | `commit-lint` (só em PR) | valida Conventional Commits | — |
 
 Os jobs de teste só iniciam após o build (`needs: build`) e rodam em paralelo; a cobertura só roda se ambos passarem.
+
+## Docker
+
+### Máquina virtual × contêiner
+
+| | Máquina virtual | Contêiner |
+|---|---|---|
+| Isolamento | Sistema operacional completo por VM (hypervisor) | Processos isolados que **compartilham o kernel** do host |
+| Tamanho | GBs | MBs (a imagem do backend usa Alpine) |
+| Inicialização | Minutos | Segundos |
+| Uso aqui | - | A mesma imagem roda no notebook, na CI e em produção |
+
+### Arquivos
+
+| Arquivo | Função |
+|---|---|
+| `backend/Dockerfile` | Imagem da API em **2 estágios**: o 1º instala só dependências de produção (`npm ci --omit=dev`, sem jest/supertest); o 2º copia `server.js` e `src/`. Roda com o usuário `node` (não-root) e tem `HEALTHCHECK` em `/api/health`. |
+| `frontend/Dockerfile` | Serve o HTML estático com nginx. |
+| `*/.dockerignore` | Evita enviar `node_modules`, testes e logs ao contexto de build. |
+| `docker-compose.yml` | Sobe backend + frontend juntos, com volume para os logs e `depends_on` esperando o backend ficar saudável. |
+
+### Executar com Docker Compose
+
+```bash
+docker compose up --build -d     # constrói e sobe tudo
+docker compose ps                # backend deve aparecer como "healthy"
+```
+
+- Frontend: http://localhost:8080
+- API: http://localhost:3000/api/health
+
+```bash
+docker compose logs -f backend                            # logs em tempo real (stdout)
+docker compose exec backend tail -f /app/logs/error.log   # arquivo de erros
+docker compose down                                       # derruba (o volume de logs permanece)
+docker compose down -v                                    # derruba e apaga o volume
+```
+
+### Executar só o backend, sem Compose
+
+```bash
+docker build -t ava1-backend:1.0.0 ./backend
+docker run -d --name ava1-api -p 3000:3000 ava1-backend:1.0.0
+curl http://localhost:3000/api/health
+docker logs ava1-api
+```
 
 ## Fluxo de trabalho Git
 
