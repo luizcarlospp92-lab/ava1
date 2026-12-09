@@ -92,6 +92,40 @@ jobs:
           path: backend/coverage
           retention-days: 14
 
+  # Stage 3: Docker (só roda se os dois jobs de teste passarem)
+  docker-build:
+    name: Build das imagens Docker
+    needs: [unit-tests, integration-tests]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build da imagem do backend
+        run: docker build -t ava1-backend:ci ./backend
+
+      - name: Build da imagem do frontend
+        run: docker build -t ava1-frontend:ci ./frontend
+
+      - name: Teste de fumaça (contêiner sobe e responde ao health check)
+        run: |
+          docker run -d --name ava1-api -p 3000:3000 ava1-backend:ci
+          for i in $(seq 1 15); do
+            if curl -fsS http://localhost:3000/api/health; then
+              echo; echo "API saudável"; exit 0
+            fi
+            sleep 2
+          done
+          echo "API não respondeu a tempo"
+          docker logs ava1-api
+          exit 1
+
+      - name: Logs do contêiner
+        if: always()
+        run: docker logs ava1-api || true
+
   # Validação de Conventional Commits (somente em Pull Requests)
   commit-lint:
     name: Conventional Commits
