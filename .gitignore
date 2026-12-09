@@ -4,3 +4,10 @@ dist/
 *.log
 .env
 logs/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
