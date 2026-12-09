@@ -15,6 +15,7 @@ pipeline de CI com testes automatizados, logs de erro, contêineres e infraestru
 - [Testes](#testes)
 - [Pipeline de CI](#pipeline-de-ci)
 - [Docker](#docker)
+- [Infraestrutura como código](#infraestrutura-como-código)
 - [Fluxo de trabalho Git](#fluxo-de-trabalho-git)
 
 ## Tecnologias e versões
@@ -30,6 +31,9 @@ pipeline de CI com testes automatizados, logs de erro, contêineres e infraestru
 | Docker Engine / Compose | 24+ / v2 | Contêineres (versões mínimas recomendadas) |
 | Imagem base do backend | `node:22-alpine` | Multi-stage, usuário não-root |
 | Imagem base do frontend | `nginx:1.27-alpine` | Servidor de arquivos estáticos |
+| Terraform | >= 1.5 | Provider `kreuzwerker/docker` `~> 3.0` |
+| Ansible | ansible-core 2.21 | Collection `community.docker` >= 3.0 (testado com 5.4.1) |
+| Kubernetes | 1.28+ | Manifests `apps/v1` e `autoscaling/v2`; cluster local com kind ou minikube |
 | GitHub Actions | `checkout@v4`, `setup-node@v4`, `upload-artifact@v4` | Pipeline de CI |
 
 > A coluna "Versão" mostra o que está travado no `backend/package-lock.json`; o valor entre parênteses é o
@@ -63,7 +67,10 @@ pipeline de CI com testes automatizados, logs de erro, contêineres e infraestru
 │   ├── .dockerignore
 │   ├── index.html
 │   └── imagens/fundo.png
+├── ansible/                          # playbook, inventário e requirements
 ├── docker-compose.yml
+├── k8s/                              # namespace, deployments, services e HPA
+├── terraform/                        # versions, variables, main e outputs
 ├── commitlint.config.js
 ├── CONTRIBUTING.md                   # Branches, commits e fluxo de PR
 └── README.md
@@ -206,6 +213,100 @@ docker run -d --name ava1-api -p 3000:3000 ava1-backend:1.0.0
 curl http://localhost:3000/api/health
 docker logs ava1-api
 ```
+
+## Infraestrutura como código
+
+**IaC** significa descrever a infraestrutura em arquivos versionados no Git, em vez de configurá-la
+manualmente. O mesmo fluxo de branches, PRs e CI vale para a infraestrutura.
+
+| Ferramenta | Papel neste projeto | Pasta |
+|---|---|---|
+| **Terraform** | *Provisiona* recursos de forma declarativa: rede, volume, imagens e contêineres (`plan` mostra o que vai mudar antes de aplicar) | `terraform/` |
+| **Ansible** | *Configura* o servidor: instala o Docker e implanta a aplicação, de forma idempotente | `ansible/` |
+| **Kubernetes** | *Orquestra* os contêineres: réplicas, atualização sem downtime, self-healing e auto-scaling | `k8s/` |
+
+> Terraform e Ansible são **alternativas** para subir a mesma aplicação (cada um mostra um estilo de IaC);
+> não rode os dois ao mesmo tempo, pois disputam as mesmas portas e nomes de contêiner. O Kubernetes é a etapa
+> seguinte, para rodar em cluster.
+
+### Terraform
+
+```bash
+cd terraform
+terraform init       # baixa o provider docker
+terraform fmt -check # confere a formatação
+terraform validate
+terraform plan       # mostra o que será criado
+terraform apply      # cria rede, volume, imagens e contêineres
+terraform output     # URLs da API e do frontend
+terraform destroy    # remove tudo
+```
+
+Variáveis (`terraform/variables.tf`): `app_version`, `backend_port`, `frontend_port`.
+Exemplo: `terraform apply -var="backend_port=3001"`.
+
+> Após o primeiro `terraform init`, faça commit do arquivo `.terraform.lock.hcl` (fixa a versão exata do provider).
+
+### Ansible
+
+```bash
+cd ansible
+ansible-galaxy collection install -r requirements.yml
+ansible-playbook playbook.yml --syntax-check
+ansible-playbook playbook.yml --ask-become-pass
+```
+
+O playbook (alvo: Ubuntu/Debian) instala o Docker, garante o serviço ativo, constrói as imagens, sobe os
+contêineres e aguarda o `/api/health` responder. Rodar duas vezes não causa efeitos indesejados (idempotência).
+Para um servidor remoto, edite `ansible/inventory.ini`.
+
+### Kubernetes
+
+| Recurso | Arquivo | O que demonstra |
+|---|---|---|
+| Namespace `ava1` | `k8s/namespace.yaml` | Isolamento lógico |
+| Deployment `backend` (3 réplicas) + Service | `k8s/backend.yaml` | Orquestração, *rolling update*, probes |
+| Deployment `frontend` (2 réplicas) + Service | `k8s/frontend.yaml` | Múltiplos serviços |
+| HorizontalPodAutoscaler | `k8s/hpa.yaml` | **Auto-scaling**: de 3 a 6 réplicas com CPU média acima de 70% |
+
+**Self-healing:** a `livenessProbe` reinicia contêineres que travam, a `readinessProbe` tira do balanceamento Pods
+que ainda não estão prontos, e o Deployment recria qualquer Pod que desapareça.
+
+```bash
+# 1. Cluster local (exemplo com kind) e imagens
+docker compose build
+kind create cluster --name ava1
+kind load docker-image ava1-backend:1.0.0 ava1-frontend:1.0.0 --name ava1
+
+# 2. Aplicar os manifests
+kubectl apply -f k8s/
+kubectl -n ava1 get pods,svc,hpa
+
+# 3. Acessar (em dois terminais)
+kubectl -n ava1 port-forward svc/backend 3000:3000
+kubectl -n ava1 port-forward svc/frontend 8080:8080
+```
+
+Demonstração de **self-healing**:
+
+```bash
+kubectl -n ava1 get pods -l app=backend
+kubectl -n ava1 delete pod <nome-de-um-pod>      # simula uma falha
+kubectl -n ava1 get pods -l app=backend -w       # um novo Pod é criado sozinho
+```
+
+Demonstração de **auto-scaling** (precisa do metrics-server: `minikube addons enable metrics-server` no minikube;
+no kind, instale-o separadamente):
+
+```bash
+kubectl -n ava1 get hpa backend -w
+# em outro terminal, gere carga:
+kubectl -n ava1 run carga --rm -it --image=busybox:1.36 --restart=Never -- \
+  /bin/sh -c "while true; do wget -q -O- http://backend:3000/api/health; done"
+```
+
+No Kubernetes os logs saem no *stdout* (`kubectl -n ava1 logs deploy/backend`), prática recomendada para
+contêineres, já que `LOG_DIR` não é definido nesse ambiente.
 
 ## Fluxo de trabalho Git
 
