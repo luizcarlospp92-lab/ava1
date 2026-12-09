@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: ava1
+  labels:
+    app: backend
+spec:
+  replicas: 3                    # 3 cópias da API; se um Pod cair, o Deployment recria (self-healing)
+  selector:
+    matchLabels:
+      app: backend
+  strategy:
+    type: RollingUpdate          # atualização sem downtime
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      containers:
+        - name: backend
+          image: ava1-backend:1.0.0
+          imagePullPolicy: IfNotPresent   # imagem local (kind/minikube); troque por um registry em produção
+          ports:
+            - containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "3000"
+            # LOG_DIR não é definido: no Kubernetes os logs saem no stdout (kubectl logs)
+          resources:
+            requests:            # necessário para o HPA calcular a % de CPU
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          readinessProbe:        # só recebe tráfego quando a API responde
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:         # se falhar repetidamente, o Kubernetes reinicia o contêiner (self-healing)
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: ava1
+spec:
+  selector:
+    app: backend
+  ports:
+    - port: 3000
+      targetPort: 3000
