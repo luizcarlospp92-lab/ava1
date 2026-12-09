@@ -1,0 +1,96 @@
+---
+# Configura um servidor Ubuntu/Debian: instala o Docker e publica a aplicação AVA1.
+# Uso: ansible-playbook playbook.yml --ask-become-pass
+- name: Provisionar e implantar a aplicação AVA1
+  hosts: ava1
+  become: true
+  vars:
+    app_version: "1.0.0"
+    # Raiz do repositório (pasta acima de ansible/)
+    project_dir: "{{ playbook_dir }}/.."
+    backend_port: 3000
+    frontend_port: 8080
+    network_name: ava1-net
+
+  tasks:
+    - name: Instalar Docker e dependências do módulo community.docker
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - python3-docker
+          - curl
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Garantir que o serviço Docker esteja ativo e habilitado no boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Criar rede Docker da aplicação
+      community.docker.docker_network:
+        name: "{{ network_name }}"
+        state: present
+
+    - name: Construir imagem do backend
+      community.docker.docker_image:
+        name: ava1-backend
+        tag: "{{ app_version }}"
+        source: build
+        build:
+          path: "{{ project_dir }}/backend"
+        force_source: true
+
+    - name: Construir imagem do frontend
+      community.docker.docker_image:
+        name: ava1-frontend
+        tag: "{{ app_version }}"
+        source: build
+        build:
+          path: "{{ project_dir }}/frontend"
+        force_source: true
+
+    - name: Executar contêiner do backend
+      community.docker.docker_container:
+        name: ava1-backend
+        image: "ava1-backend:{{ app_version }}"
+        state: started
+        restart_policy: unless-stopped
+        recreate: true
+        env:
+          NODE_ENV: production
+          PORT: "3000"
+          LOG_DIR: /app/logs
+        published_ports:
+          - "{{ backend_port }}:3000"
+        volumes:
+          - ava1-backend-logs:/app/logs
+        networks:
+          - name: "{{ network_name }}"
+
+    - name: Executar contêiner do frontend
+      community.docker.docker_container:
+        name: ava1-frontend
+        image: "ava1-frontend:{{ app_version }}"
+        state: started
+        restart_policy: unless-stopped
+        recreate: true
+        published_ports:
+          - "{{ frontend_port }}:80"
+        networks:
+          - name: "{{ network_name }}"
+
+    - name: Aguardar a API responder ao health check
+      ansible.builtin.uri:
+        url: "http://localhost:{{ backend_port }}/api/health"
+        status_code: 200
+      register: health
+      retries: 10
+      delay: 3
+      until: health.status == 200
+
+    - name: Mostrar resultado
+      ansible.builtin.debug:
+        msg: "Aplicação no ar: API em :{{ backend_port }} e frontend em :{{ frontend_port }}"
