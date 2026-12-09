@@ -1,42 +1,22 @@
 // backend/server.js
-const express = require('express');
-const { createCoffeeRouter } = require('./src/coffee/coffeeRouter'); // contador de cafés
-const app = express();
-const PORT = 3000;
+const { createApp } = require('./src/app');
+const logger = require('./src/logger');
 
-// Middleware para interpretar JSON e dados de formulário URL-encoded
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+const PORT = process.env.PORT || 3000;
 
-// Habilita CORS (precisa vir ANTES das rotas)
-app.use((req, res, next) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, DELETE');
-    res.header('Access-Control-Allow-Headers', 'Content-Type');
-    next();
+// Erros que escapam de qualquer tratamento: registrar e encerrar de forma controlada.
+// (Docker/Kubernetes reiniciam o processo automaticamente.)
+process.on('uncaughtException', (erro) => {
+  logger.error('uncaughtException', logger.descreverErro(erro));
+  process.exit(1);
 });
-
-// Contador de cafés: GET, POST e DELETE em /api/coffee
-app.use('/api/coffee', createCoffeeRouter());
-
-// Rota de saudação (POST)
-app.post('/api/saudacao', (req, res) => {
-    const { nome } = req.body;
-
-    if (!nome || nome.trim() === '') {
-        return res.status(400).json({ erro: 'O nome é obrigatório.' });
-    }
-
-    const saudacao = `Salve, ${nome}! Senta ai, e tome um cafézin.`;
-    const tempoPreparo = Math.floor(Math.random() * 3) + 1; // 1 a 3 minutos
-
-    res.json({
-        mensagem: saudacao,
-        tempo: `${tempoPreparo} minuto(s)`
-    });
+process.on('unhandledRejection', (motivo) => {
+  const erro = motivo instanceof Error ? motivo : new Error(String(motivo));
+  logger.error('unhandledRejection', logger.descreverErro(erro));
+  process.exit(1);
 });
 
 // Inicia o servidor
-app.listen(PORT, () => {
-    console.log(`Servidor rodando em http://localhost:${PORT}`);
+createApp().listen(PORT, () => {
+  logger.info('servidor iniciado', { porta: Number(PORT), url: `http://localhost:${PORT}` });
 });
